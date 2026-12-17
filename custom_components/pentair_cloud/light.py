@@ -142,11 +142,11 @@ class PentairIntelliVibeLight(PentairEntity, LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the zone on and apply color, temperature, show, or brightness."""
-        rgb = kwargs.get(ATTR_RGB_COLOR)
-        if rgb is not None:
-            rgb = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
         kelvin = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
         try:
+            rgb = kwargs.get(ATTR_RGB_COLOR)
+            if rgb is not None:
+                rgb = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
             fields = turn_on_fields(
                 self.entity_description.zone,
                 brightness=kwargs.get(ATTR_BRIGHTNESS),
@@ -154,7 +154,7 @@ class PentairIntelliVibeLight(PentairEntity, LightEntity):
                 color_temp_kelvin=None if kelvin is None else int(kelvin),
                 effect=kwargs.get(ATTR_EFFECT),
             )
-        except ValueError as err:
+        except (TypeError, ValueError, IndexError, KeyError) as err:
             raise HomeAssistantError(str(err)) from err
         await self._async_write(fields)
 
