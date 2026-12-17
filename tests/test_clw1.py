@@ -22,21 +22,21 @@ def _zone(**fields: object) -> dict:
     return {"fields": fields}
 
 
-def test_verified_zone_power_payload() -> None:
+async def test_verified_zone_power_payload() -> None:
     """On and off match the fields verified against a live controller."""
     assert turn_on_fields(1) == {"l1d8": "1"}
     assert turn_off_fields(1) == {"l1d8": "0"}
     assert turn_off_fields(4) == {"l4d8": "0"}
 
 
-def test_color_clears_show_and_uses_app_hex() -> None:
+async def test_color_clears_show_and_uses_app_hex() -> None:
     fields = turn_on_fields(1, rgb=(4, 40, 255))
     assert fields == {"l1d8": "1", "l1d2": "#0428ff00", "l1d3": ""}
     assert format_rgb(28, 255, 0) == "#1cff0000"
     assert format_rgb(255, 255, 255) == "#ffffff00"
 
 
-def test_color_temperature_clears_show_and_clamps() -> None:
+async def test_color_temperature_clears_show_and_clamps() -> None:
     assert turn_on_fields(2, color_temp_kelvin=4000) == {
         "l2d8": "1",
         "l2d2": "K4000",
@@ -46,7 +46,7 @@ def test_color_temperature_clears_show_and_clamps() -> None:
     assert turn_on_fields(2, color_temp_kelvin=20000)["l2d2"] == "K12000"
 
 
-def test_show_clears_color_and_accepts_app_names() -> None:
+async def test_show_clears_color_and_accepts_app_names() -> None:
     assert turn_on_fields(3, effect="Party") == {
         "l3d8": "1",
         "l3d3": "2",
@@ -58,7 +58,7 @@ def test_show_clears_color_and_accepts_app_names() -> None:
     assert "l1d4" not in fields
 
 
-def test_show_ids_absent_from_the_app_are_not_effects() -> None:
+async def test_show_ids_absent_from_the_app_are_not_effects() -> None:
     for show_id in ("1", "6", "", None):
         state = read_zone(
             _zone(l1d8="1", l1d2="#0428ff00", l1d3=show_id, l1d4="100"),
@@ -68,11 +68,11 @@ def test_show_ids_absent_from_the_app_are_not_effects() -> None:
         assert state.color_mode == "rgb"
 
 
-def test_clearing_the_show_without_a_color_only_clears_the_show() -> None:
+async def test_clearing_the_show_without_a_color_only_clears_the_show() -> None:
     assert turn_on_fields(1, effect="off") == {"l1d8": "1", "l1d3": ""}
 
 
-def test_brightness_is_independent_and_limited_to_the_app_range() -> None:
+async def test_brightness_is_independent_and_limited_to_the_app_range() -> None:
     assert turn_on_fields(1, brightness=255) == {"l1d8": "1", "l1d4": "100"}
     assert brightness_to_percent(0) == 10
     assert brightness_to_percent(255) == 100
@@ -82,14 +82,14 @@ def test_brightness_is_independent_and_limited_to_the_app_range() -> None:
         brightness_to_percent(256)
 
 
-def test_unknown_show_and_zone_are_rejected() -> None:
+async def test_unknown_show_and_zone_are_rejected() -> None:
     with pytest.raises(ValueError, match="Unknown IntelliVibe color show"):
         turn_on_fields(1, effect="Not a show")
     with pytest.raises(ValueError, match="1-4"):
         turn_off_fields(5)
 
 
-def test_read_zone_from_nested_and_flat_fields() -> None:
+async def test_read_zone_from_nested_and_flat_fields() -> None:
     nested = read_zone(
         {
             "fields": {
@@ -114,7 +114,7 @@ def test_read_zone_from_nested_and_flat_fields() -> None:
     assert flat.effect is None
 
 
-def test_sensors_and_units() -> None:
+async def test_sensors_and_units() -> None:
     data = {
         "fields": {
             "scs1": {"value": "250", "unit": "mA"},
@@ -131,7 +131,7 @@ def test_sensors_and_units() -> None:
     assert reported_unit({"fields": {}}, "sts1", "°C") == "°C"
 
 
-def test_reserved_fields_are_not_writable() -> None:
+async def test_reserved_fields_are_not_writable() -> None:
     for key in (
         "rsv3",
         "rsv10",
@@ -155,7 +155,7 @@ def test_reserved_fields_are_not_writable() -> None:
         validate_writable_fields({})
 
 
-def test_merge_field_values_does_not_mutate_the_previous_payload() -> None:
+async def test_merge_field_values_does_not_mutate_the_previous_payload() -> None:
     original = {
         "data": {
             "fields": {

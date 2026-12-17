@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -45,12 +44,12 @@ def _light(zone: int = 1) -> tuple[PentairIntelliVibeLight, _Coordinator]:
         ({ATTR_EFFECT: "off"}, {"l1d8": "1", "l1d3": ""}),
     ],
 )
-def test_turn_on_writes_zone_fields(
+async def test_turn_on_writes_zone_fields(
     kwargs: dict[str, Any], expected: dict[str, str] | None
 ) -> None:
     light, coordinator = _light()
 
-    asyncio.run(light.async_turn_on(**kwargs))
+    await light.async_turn_on(**kwargs)
 
     assert len(coordinator.writes) == 1
     fields = coordinator.writes[0]
@@ -59,10 +58,10 @@ def test_turn_on_writes_zone_fields(
         assert fields == expected
 
 
-def test_turn_on_rgb_uses_app_hex_and_clears_show() -> None:
+async def test_turn_on_rgb_uses_app_hex_and_clears_show() -> None:
     light, coordinator = _light(zone=2)
 
-    asyncio.run(light.async_turn_on(**{ATTR_RGB_COLOR: (255, 0, 0)}))
+    await light.async_turn_on(**{ATTR_RGB_COLOR: (255, 0, 0)})
 
     fields = coordinator.writes[0]
     assert fields["l2d2"].startswith("#ff0000")
@@ -70,18 +69,18 @@ def test_turn_on_rgb_uses_app_hex_and_clears_show() -> None:
 
 
 @pytest.mark.parametrize("rgb", [(255, 0), "red", 5])
-def test_turn_on_bad_rgb_raises_home_assistant_error(rgb: Any) -> None:
+async def test_turn_on_bad_rgb_raises_home_assistant_error(rgb: Any) -> None:
     light, coordinator = _light()
 
     with pytest.raises(HomeAssistantError):
-        asyncio.run(light.async_turn_on(**{ATTR_RGB_COLOR: rgb}))
+        await light.async_turn_on(**{ATTR_RGB_COLOR: rgb})
 
     assert coordinator.writes == []
 
 
-def test_turn_off_writes_zone_state() -> None:
+async def test_turn_off_writes_zone_state() -> None:
     light, coordinator = _light(zone=3)
 
-    asyncio.run(light.async_turn_off())
+    await light.async_turn_off()
 
     assert coordinator.writes == [{"l3d8": "0"}]

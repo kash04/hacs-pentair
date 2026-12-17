@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -86,29 +85,31 @@ def _coordinator(
     return coordinator, scheduled, calls
 
 
-def test_write_keeps_local_value_and_delays_refresh(
+async def test_write_keeps_local_value_and_delays_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     coordinator, scheduled, calls = _coordinator(monkeypatch)
 
-    asyncio.run(coordinator.async_set_fields({"l1d8": "1"}))
+    await coordinator.async_set_fields({"l1d8": "1"})
 
     assert coordinator.api.calls == [("example", {"l1d8": "1"})]
     assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "1"
     assert calls == ["set"]
     assert [entry["delay"] for entry in scheduled] == [WRITE_REFRESH_DELAY]
 
-    asyncio.run(scheduled[0]["action"](None))
+    await scheduled[0]["action"](None)
 
     assert calls == ["set", "refresh"]
     assert coordinator._unsub_write_refresh is None
 
 
-def test_new_write_replaces_pending_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_new_write_replaces_pending_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     coordinator, scheduled, _calls = _coordinator(monkeypatch)
 
-    asyncio.run(coordinator.async_set_fields({"l1d8": "1"}))
-    asyncio.run(coordinator.async_set_fields({"l1d8": "0"}))
+    await coordinator.async_set_fields({"l1d8": "1"})
+    await coordinator.async_set_fields({"l1d8": "0"})
 
     assert [entry["cancelled"] for entry in scheduled] == [True, False]
     assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
@@ -130,14 +131,14 @@ def _held_value(device: dict[str, Any]) -> str:
     return device["data"]["fields"]["l1d3"]["value"]
 
 
-def test_stale_poll_keeps_written_value_until_hold_ends(
+async def test_stale_poll_keeps_written_value_until_hold_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     coordinator, _scheduled, _calls = _coordinator(monkeypatch)
     clock = _Clock()
     monkeypatch.setattr(coordinator_module, "time", clock)
 
-    asyncio.run(coordinator.async_set_fields({"l1d3": "3"}))
+    await coordinator.async_set_fields({"l1d3": "3"})
 
     clock.now += WRITE_HOLD - 1
     device = coordinator._apply_held_fields(_polled("4"))
@@ -149,24 +150,24 @@ def test_stale_poll_keeps_written_value_until_hold_ends(
     assert coordinator._held_fields == {}
 
 
-def test_confirmed_poll_ends_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_confirmed_poll_ends_hold(monkeypatch: pytest.MonkeyPatch) -> None:
     coordinator, _scheduled, _calls = _coordinator(monkeypatch)
     monkeypatch.setattr(coordinator_module, "time", _Clock())
 
-    asyncio.run(coordinator.async_set_fields({"l1d3": "3"}))
+    await coordinator.async_set_fields({"l1d3": "3"})
 
     assert _held_value(coordinator._apply_held_fields(_polled("3"))) == "3"
     assert coordinator._held_fields == {}
     assert _held_value(coordinator._apply_held_fields(_polled("5"))) == "5"
 
 
-def test_reserved_fields_are_rejected_before_writing(
+async def test_reserved_fields_are_rejected_before_writing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     coordinator, scheduled, calls = _coordinator(monkeypatch)
 
     with pytest.raises(ValueError, match="Refusing to write"):
-        asyncio.run(coordinator.async_set_fields({"rsv3": "1"}))
+        await coordinator.async_set_fields({"rsv3": "1"})
 
     assert coordinator.api.calls == []
     assert calls == []
@@ -184,14 +185,14 @@ def _client_error(code: str) -> ClientError:
         _client_error("NotAuthorizedException"),
     ],
 )
-def test_rejected_credentials_start_reauth(
+async def test_rejected_credentials_start_reauth(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     coordinator, scheduled, calls = _coordinator(monkeypatch)
     coordinator.api.error = error
 
     with pytest.raises(HomeAssistantError):
-        asyncio.run(coordinator.async_set_fields({"l1d8": "1"}))
+        await coordinator.async_set_fields({"l1d8": "1"})
 
     assert coordinator.config_entry.reauth_started == 1
     assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
@@ -208,7 +209,7 @@ def test_rejected_credentials_start_reauth(
         requests.Timeout("timed out"),
     ],
 )
-def test_unconfirmed_write_keeps_old_value_and_refreshes(
+async def test_unconfirmed_write_keeps_old_value_and_refreshes(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     """The request may have been applied, so the device is read back."""
@@ -216,7 +217,7 @@ def test_unconfirmed_write_keeps_old_value_and_refreshes(
     coordinator.api.error = error
 
     with pytest.raises(HomeAssistantError):
-        asyncio.run(coordinator.async_set_fields({"l1d8": "1"}))
+        await coordinator.async_set_fields({"l1d8": "1"})
 
     assert coordinator.config_entry.reauth_started == 0
     assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
@@ -225,14 +226,14 @@ def test_unconfirmed_write_keeps_old_value_and_refreshes(
     assert [entry["delay"] for entry in scheduled] == [WRITE_REFRESH_DELAY]
 
 
-def test_temporary_cognito_error_is_not_reauth(
+async def test_temporary_cognito_error_is_not_reauth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     coordinator, scheduled, calls = _coordinator(monkeypatch)
     coordinator.api.error = _client_error("TooManyRequestsException")
 
     with pytest.raises(HomeAssistantError):
-        asyncio.run(coordinator.async_set_fields({"l1d8": "1"}))
+        await coordinator.async_set_fields({"l1d8": "1"})
 
     assert coordinator.config_entry.reauth_started == 0
     assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
