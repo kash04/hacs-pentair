@@ -10,6 +10,7 @@ from pentair_cloud.light import (
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
     ATTR_RGB_COLOR,
+    ColorMode,
     PentairIntelliVibeLight,
 )
 import pytest
@@ -84,3 +85,25 @@ async def test_turn_off_writes_zone_state() -> None:
     await light.async_turn_off()
 
     assert coordinator.writes == [{"l3d8": "0"}]
+
+
+async def test_color_mode_is_unknown_without_a_color_or_kelvin() -> None:
+    """On with a blank color, e.g. after clearing a show, reports unknown."""
+    light, coordinator = _light()
+    coordinator.get_device_data = lambda: {
+        "fields": {"l1d8": "1", "l1d2": "", "l1d3": "", "l1d4": "100"}
+    }
+    assert light.color_mode == ColorMode.UNKNOWN
+    assert light.rgb_color is None
+
+    coordinator.get_device_data = lambda: {
+        "fields": {"l1d8": "1", "l1d2": "#0428ff00", "l1d3": "", "l1d4": "100"}
+    }
+    assert light.color_mode == ColorMode.RGB
+    assert light.rgb_color == (4, 40, 255)
+
+    coordinator.get_device_data = lambda: {
+        "fields": {"l1d8": "1", "l1d2": "K4000", "l1d3": "", "l1d4": "100"}
+    }
+    assert light.color_mode == ColorMode.COLOR_TEMP
+    assert light.color_temp_kelvin == 4000

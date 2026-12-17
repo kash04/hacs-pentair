@@ -97,7 +97,9 @@ def _install_stubs() -> None:
     light.ATTR_COLOR_TEMP_KELVIN = "color_temp_kelvin"
     light.ATTR_EFFECT = "effect"
     light.ATTR_RGB_COLOR = "rgb_color"
-    light.ColorMode = _Attr(BRIGHTNESS="brightness", COLOR_TEMP="color_temp", RGB="rgb")
+    light.ColorMode = _Attr(
+        BRIGHTNESS="brightness", COLOR_TEMP="color_temp", RGB="rgb", UNKNOWN="unknown"
+    )
     light.LightEntity = type("LightEntity", (), {})
     light.LightEntityDescription = type("LightEntityDescription", (), {})
     light.LightEntityFeature = _Attr(EFFECT=4)

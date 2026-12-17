@@ -35,6 +35,7 @@ MAX_COLOR_TEMP_KELVIN = 12000
 COLOR_MODE_BRIGHTNESS = "brightness"
 COLOR_MODE_COLOR_TEMP = "color_temp"
 COLOR_MODE_RGB = "rgb"
+COLOR_MODE_UNKNOWN = "unknown"
 
 # App grid order. The id is the string written to lnd3.
 COLOR_SHOWS: dict[str, str] = {
@@ -281,7 +282,11 @@ class ZoneState:
             return COLOR_MODE_BRIGHTNESS
         if self.color_temp_kelvin is not None:
             return COLOR_MODE_COLOR_TEMP
-        return COLOR_MODE_RGB
+        if self.rgb_color is not None:
+            return COLOR_MODE_RGB
+        # On with no color, for example after a show was cleared. Unknown lets
+        # a scene snapshot still turn the zone back on.
+        return COLOR_MODE_UNKNOWN
 
 
 def read_zone(data: Mapping[str, Any], zone: int) -> ZoneState:
