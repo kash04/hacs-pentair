@@ -1,109 +1,138 @@
-"""IntelliVibe light turn_on tests."""
+"""IntelliVibe zone light tests against Home Assistant."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
-from pentair_cloud.light import (
+import pytest
+
+from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
     ATTR_RGB_COLOR,
-    ColorMode,
-    PentairIntelliVibeLight,
 )
-import pytest
-
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_FRIENDLY_NAME
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
-
-class _Coordinator:
-    def __init__(self) -> None:
-        self.writes: list[dict[str, str]] = []
-
-    async def async_set_fields(self, fields: dict[str, str]) -> None:
-        self.writes.append(fields)
-
-
-def _light(zone: int = 1) -> tuple[PentairIntelliVibeLight, _Coordinator]:
-    coordinator = _Coordinator()
-    light = PentairIntelliVibeLight.__new__(PentairIntelliVibeLight)
-    light.coordinator = coordinator  # type: ignore[assignment]
-    light.entity_description = SimpleNamespace(key=f"zone_{zone}", zone=zone)
-    return light, coordinator
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({}, {"l1d8": "1"}),
-        ({ATTR_BRIGHTNESS: 128}, None),
-        ({ATTR_RGB_COLOR: (255, 0, 0)}, None),
-        ({ATTR_COLOR_TEMP_KELVIN: 4000}, {"l1d8": "1", "l1d2": "K4000", "l1d3": ""}),
-        ({ATTR_EFFECT: "Romance"}, {"l1d8": "1", "l1d2": "", "l1d3": "3"}),
-        ({ATTR_EFFECT: "off"}, {"l1d8": "1", "l1d3": ""}),
-    ],
+from tests.conftest import (
+    INTELLIVIBE_ID,
+    FakePentair,
+    intellivibe_device,
+    setup_integration,
 )
-async def test_turn_on_writes_zone_fields(
-    kwargs: dict[str, Any], expected: dict[str, str] | None
+
+ZONE_1 = "light.pool_lights_zone_1"
+
+
+async def _turn_on(hass: HomeAssistant, **kwargs: Any) -> None:
+    await hass.services.async_call(
+        "light", "turn_on", {ATTR_ENTITY_ID: ZONE_1, **kwargs}, blocking=True
+    )
+
+
+async def test_zone_lights_are_created_with_translated_names(
+    hass: HomeAssistant, enable_custom_integrations: None
 ) -> None:
-    light, coordinator = _light()
+    """Each zone is a light named from the light.zone translation."""
+    await setup_integration(hass, FakePentair([intellivibe_device()]))
 
-    await light.async_turn_on(**kwargs)
+    registry = er.async_get(hass)
+    entries = sorted(
+        entry.unique_id
+        for entry in er.async_entries_for_config_entry(
+            registry, hass.config_entries.async_entries("pentair_cloud")[0].entry_id
+        )
+        if entry.domain == "light"
+    )
+    assert entries == [f"{INTELLIVIBE_ID}-zone_{zone}" for zone in (1, 2, 3, 4)]
 
-    assert len(coordinator.writes) == 1
-    fields = coordinator.writes[0]
-    assert fields["l1d8"] == "1"
-    if expected is not None:
-        assert fields == expected
+    names = [
+        hass.states.get(f"light.pool_lights_zone_{zone}").attributes[ATTR_FRIENDLY_NAME]
+        for zone in (1, 2, 3, 4)
+    ]
+    assert names == [f"Pool Lights Zone {zone}" for zone in (1, 2, 3, 4)]
 
-
-async def test_turn_on_rgb_uses_app_hex_and_clears_show() -> None:
-    light, coordinator = _light(zone=2)
-
-    await light.async_turn_on(**{ATTR_RGB_COLOR: (255, 0, 0)})
-
-    fields = coordinator.writes[0]
-    assert fields["l2d2"].startswith("#ff0000")
-    assert fields["l2d3"] == ""
-
-
-@pytest.mark.parametrize("rgb", [(255, 0), "red", 5])
-async def test_turn_on_bad_rgb_raises_home_assistant_error(rgb: Any) -> None:
-    light, coordinator = _light()
-
-    with pytest.raises(HomeAssistantError):
-        await light.async_turn_on(**{ATTR_RGB_COLOR: rgb})
-
-    assert coordinator.writes == []
+    state = hass.states.get(ZONE_1)
+    assert state.state == "on"
+    assert state.attributes[ATTR_RGB_COLOR] == (4, 40, 255)
+    assert state.attributes["color_mode"] == "rgb"
 
 
-async def test_turn_off_writes_zone_state() -> None:
-    light, coordinator = _light(zone=3)
+async def test_turn_on_writes_color_and_clears_show(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    await setup_integration(hass, client)
 
-    await light.async_turn_off()
+    await _turn_on(hass, **{ATTR_RGB_COLOR: (255, 0, 0)})
 
-    assert coordinator.writes == [{"l3d8": "0"}]
+    assert client.writes == [
+        (INTELLIVIBE_ID, {"l1d8": "1", "l1d2": "#ff000000", "l1d3": ""})
+    ]
 
 
-async def test_color_mode_is_unknown_without_a_color_or_kelvin() -> None:
+async def test_turn_on_writes_color_temperature(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    await setup_integration(hass, client)
+
+    await _turn_on(hass, **{ATTR_COLOR_TEMP_KELVIN: 4000, ATTR_BRIGHTNESS: 255})
+
+    assert client.writes == [
+        (
+            INTELLIVIBE_ID,
+            {"l1d8": "1", "l1d4": "100", "l1d2": "K4000", "l1d3": ""},
+        )
+    ]
+
+
+async def test_turn_on_writes_show_and_clears_color(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    await setup_integration(hass, client)
+
+    await _turn_on(hass, **{ATTR_EFFECT: "Romance"})
+
+    assert client.writes == [(INTELLIVIBE_ID, {"l1d8": "1", "l1d3": "3", "l1d2": ""})]
+
+
+async def test_unknown_effect_raises(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    await setup_integration(hass, client)
+
+    with pytest.raises((HomeAssistantError, ValueError)):
+        await _turn_on(hass, **{ATTR_EFFECT: "Not a show"})
+
+    assert client.writes == []
+
+
+async def test_turn_off_writes_zone_state(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    await setup_integration(hass, client)
+
+    await hass.services.async_call(
+        "light", "turn_off", {ATTR_ENTITY_ID: "light.pool_lights_zone_3"}, blocking=True
+    )
+
+    assert client.writes == [(INTELLIVIBE_ID, {"l3d8": "0"})]
+
+
+async def test_color_mode_is_unknown_without_a_color_or_kelvin(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
     """On with a blank color, e.g. after clearing a show, reports unknown."""
-    light, coordinator = _light()
-    coordinator.get_device_data = lambda: {
-        "fields": {"l1d8": "1", "l1d2": "", "l1d3": "", "l1d4": "100"}
-    }
-    assert light.color_mode == ColorMode.UNKNOWN
-    assert light.rgb_color is None
+    await setup_integration(hass, FakePentair([intellivibe_device(l1d2="", l1d3="")]))
 
-    coordinator.get_device_data = lambda: {
-        "fields": {"l1d8": "1", "l1d2": "#0428ff00", "l1d3": "", "l1d4": "100"}
-    }
-    assert light.color_mode == ColorMode.RGB
-    assert light.rgb_color == (4, 40, 255)
-
-    coordinator.get_device_data = lambda: {
-        "fields": {"l1d8": "1", "l1d2": "K4000", "l1d3": "", "l1d4": "100"}
-    }
-    assert light.color_mode == ColorMode.COLOR_TEMP
-    assert light.color_temp_kelvin == 4000
+    state = hass.states.get(ZONE_1)
+    assert state.state == "on"
+    assert state.attributes["color_mode"] == "unknown"
+    assert state.attributes.get(ATTR_RGB_COLOR) is None

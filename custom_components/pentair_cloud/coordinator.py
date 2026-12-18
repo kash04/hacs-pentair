@@ -54,6 +54,13 @@ def _log_changes(message: str, *args: Any, old: Any, new: Any) -> None:
         _LOGGER.debug(message, *args, changes or "no changes")
 
 
+def _same_field_value(current: Any, value: str) -> bool:
+    """Compare a polled field with a written value, ignoring case and spacing."""
+    if current is None:
+        return False
+    return str(current).strip().casefold() == value.strip().casefold()
+
+
 class PentairDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching data from the API."""
 
@@ -187,7 +194,7 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
             current = fields.get(key)
             if isinstance(current, dict):
                 current = current.get("value")
-            if expires <= now or str(current) == value:
+            if expires <= now or _same_field_value(current, value):
                 del self._held_fields[key]
             else:
                 held[key] = value

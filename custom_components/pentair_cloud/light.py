@@ -78,7 +78,6 @@ async def async_setup_entry(
                     zone=zone,
                     translation_key="zone",
                     translation_placeholders={"zone": str(zone)},
-                    name=f"Zone {zone}",
                 ),
                 device_id=device_id,
             )

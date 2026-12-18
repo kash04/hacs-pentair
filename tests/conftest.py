@@ -1,132 +1,107 @@
-"""Import the integration without a Home Assistant install.
-
-The payload and write tests only need the real pypentair/botocore modules.
-Home Assistant is stubbed so importing the package does not require it.
-"""
+"""Fixtures for the Pentair Home tests."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC
-from pathlib import Path
-import sys
-import types
+from typing import Any
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "custom_components"))
+INTELLIVIBE_ID = "iv-device"
+PUMP_ID = "pump-device"
 
 
-def _module(name: str) -> types.ModuleType:
-    if name in sys.modules:
-        return sys.modules[name]
-    module = sys.modules.get(name) or types.ModuleType(name)
-    module.__path__ = []
-    sys.modules[name] = module
-    if "." in name:
-        parent_name, child = name.rsplit(".", 1)
-        setattr(_module(parent_name), child, module)
-    return module
+def intellivibe_device(**fields: Any) -> dict[str, Any]:
+    """Return an IntelliVibe (CLW1) device payload."""
+    base = {
+        "l1d8": "1",
+        "l1d2": "#0428ff00",
+        "l1d3": "",
+        "l1d4": "100",
+        "scs1": {"value": "250", "unit": "mA"},
+        "sts1": {"value": "21.5", "unit": "Celsius"},
+        "rsv11": {"value": "1", "name": "rsv11"},
+    }
+    base.update(fields)
+    return {
+        "deviceId": INTELLIVIBE_ID,
+        "deviceType": "CLW1",
+        "pname": "IntelliVibe",
+        "productInfo": {"maker": "Pentair", "nickName": "Pool Lights"},
+        "fields": {
+            key: value if isinstance(value, dict) else {"value": value, "name": key}
+            for key, value in base.items()
+        },
+    }
 
 
-class _Attr:
-    def __init__(self, **attrs: object) -> None:
-        for key, value in attrs.items():
-            setattr(self, key, value)
+def pump_device() -> dict[str, Any]:
+    """Return an IntelliFlo pump payload with one generic field sensor."""
+    return {
+        "deviceId": PUMP_ID,
+        "deviceType": "IF31",
+        "pname": "IntelliFlo",
+        "productInfo": {"maker": "Pentair", "nickName": "Pump"},
+        "fields": {"s19": {"value": "1200", "name": "motor speed", "category": "data"}},
+    }
 
 
-def _install_stubs() -> None:
-    const = _module("homeassistant.const")
-    const.ATTR_ENTITY_ID = "entity_id"
-    const.CONF_ACCESS_TOKEN = "access_token"
-    const.CONF_USERNAME = "username"
-    const.EntityCategory = _Attr(DIAGNOSTIC="diagnostic")
-    const.Platform = _Attr(
-        BINARY_SENSOR="binary_sensor", LIGHT="light", SENSOR="sensor"
+class FakePentair:
+    """Stand-in for pypentair's Pentair client."""
+
+    def __init__(self, devices: list[dict[str, Any]]) -> None:
+        self.devices = {device["deviceId"]: device for device in devices}
+        self.writes: list[tuple[str, dict[str, str]]] = []
+
+    def get_auth(self) -> None:
+        return None
+
+    def get_devices(self) -> dict[str, Any]:
+        return {"data": list(self.devices.values())}
+
+    def get_device(self, device_id: str) -> dict[str, Any]:
+        return {"data": self.devices[device_id]}
+
+    def update_device(self, device_id: str, fields: dict[str, str]) -> dict[str, Any]:
+        self.writes.append((device_id, fields))
+        return {"data": {"code": "set_device_success"}}
+
+    def logout(self) -> None:
+        return None
+
+
+try:
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+except ImportError:  # Home Assistant 2026.12 ships the plugin as pytest_homeassistant
+    from pytest_homeassistant.common import MockConfigEntry
+
+# Imported so the patch target below is the module Home Assistant loads.
+import custom_components.pentair_cloud  # noqa: F401
+from custom_components.pentair_cloud.const import DOMAIN
+
+
+async def setup_integration(
+    hass: Any, client: FakePentair, *registry_entries: dict[str, Any]
+) -> MockConfigEntry:
+    """Set up the integration with a fake client and optional registry entries."""
+    from homeassistant.helpers import entity_registry as er
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"username": "user@example.com", "access_token": "token"},
+        unique_id="user@example.com",
+        version=1,
+        minor_version=2,
     )
-    const.UnitOfElectricCurrent = _Attr(MILLIAMPERE="mA", AMPERE="A")
-    const.UnitOfMass = _Attr(KILOGRAMS="kg")
-    const.UnitOfTemperature = _Attr(CELSIUS="°C", FAHRENHEIT="°F")
-
-    core = _module("homeassistant.core")
-    core.CALLBACK_TYPE = object
-    core.HomeAssistant = type("HomeAssistant", (), {})
-    core.callback = lambda func: func
-
-    exceptions = _module("homeassistant.exceptions")
-    exceptions.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})
-    exceptions.ConfigEntryNotReady = type("ConfigEntryNotReady", (Exception,), {})
-    exceptions.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
-
-    config_entries = _module("homeassistant.config_entries")
-    config_entries.ConfigEntry = type("ConfigEntry", (), {})
-
-    device_registry = _module("homeassistant.helpers.device_registry")
-    device_registry.DeviceEntry = type("DeviceEntry", (), {})
-    device_registry.DeviceInfo = dict
-
-    redact = _module("homeassistant.helpers.redact")
-    redact.async_redact_data = lambda data, _to_redact: data
-
-    entity_registry = _module("homeassistant.helpers.entity_registry")
-    entity_registry.async_get = None
-    entity_registry.async_entries_for_config_entry = None
-
-    event = _module("homeassistant.helpers.event")
-    event.async_call_later = None
-
-    entity = _module("homeassistant.helpers.entity")
-    entity.DeviceInfo = dict
-    entity.EntityDescription = type("EntityDescription", (), {})
-
-    class _Subscriptable:
-        def __class_getitem__(cls, _item: object) -> type:
-            return cls
-
-    update_coordinator = _module("homeassistant.helpers.update_coordinator")
-    update_coordinator.DataUpdateCoordinator = type("DataUpdateCoordinator", (), {})
-    update_coordinator.UpdateFailed = type("UpdateFailed", (Exception,), {})
-    update_coordinator.CoordinatorEntity = type(
-        "CoordinatorEntity", (_Subscriptable,), {}
-    )
-
-    entity_platform = _module("homeassistant.helpers.entity_platform")
-    entity_platform.AddConfigEntryEntitiesCallback = object
-
-    light = _module("homeassistant.components.light")
-    light.ATTR_BRIGHTNESS = "brightness"
-    light.ATTR_COLOR_TEMP_KELVIN = "color_temp_kelvin"
-    light.ATTR_EFFECT = "effect"
-    light.ATTR_RGB_COLOR = "rgb_color"
-    light.ColorMode = _Attr(
-        BRIGHTNESS="brightness", COLOR_TEMP="color_temp", RGB="rgb", UNKNOWN="unknown"
-    )
-    light.LightEntity = type("LightEntity", (), {})
-    light.LightEntityDescription = type("LightEntityDescription", (), {})
-    light.LightEntityFeature = _Attr(EFFECT=4)
-
-    sensor = _module("homeassistant.components.sensor")
-    sensor.DOMAIN = "sensor"
-    sensor.SensorDeviceClass = _Attr(
-        CURRENT="current", TEMPERATURE="temperature", TIMESTAMP="timestamp"
-    )
-    sensor.SensorEntity = type("SensorEntity", (), {})
-
-    @dataclass(frozen=True, kw_only=True)
-    class SensorEntityDescription:
-        key: str
-        name: str | None = None
-        device_class: str | None = None
-        entity_category: str | None = None
-        entity_registry_enabled_default: bool = True
-        native_unit_of_measurement: str | None = None
-        state_class: str | None = None
-        translation_key: str | None = None
-
-    sensor.SensorEntityDescription = SensorEntityDescription
-    sensor.SensorStateClass = _Attr(MEASUREMENT="measurement")
-
-    dt = _module("homeassistant.util.dt")
-    dt.UTC = UTC
-
-
-_install_stubs()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for item in registry_entries:
+        registry.async_get_or_create(
+            item["domain"],
+            DOMAIN,
+            item["unique_id"],
+            config_entry=entry,
+            suggested_object_id=item.get("object_id"),
+        )
+    with patch("custom_components.pentair_cloud.Pentair", return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pentair_cloud.clw1 import (
+import pytest
+
+from custom_components.pentair_cloud.clw1 import (
     brightness_to_percent,
     format_rgb,
     is_forbidden_field,
@@ -14,8 +16,7 @@ from pentair_cloud.clw1 import (
     turn_on_fields,
     validate_writable_fields,
 )
-from pentair_cloud.helpers import merge_field_values
-import pytest
+from custom_components.pentair_cloud.helpers import merge_field_values
 
 
 def _zone(**fields: object) -> dict:

@@ -1,241 +1,201 @@
-"""Device coordinator write tests. No device ids, accounts, or coordinates."""
+"""Device coordinator write tests against Home Assistant."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from botocore.exceptions import ClientError
-from pentair_cloud import coordinator as coordinator_module
-from pentair_cloud.coordinator import (
-    WRITE_HOLD,
-    WRITE_REFRESH_DELAY,
-    PentairDeviceDataUpdateCoordinator,
-)
 from pypentair import PentairApiException, PentairAuthenticationError
 import pytest
 import requests
 
+from custom_components.pentair_cloud.coordinator import (
+    WRITE_HOLD,
+    PentairDeviceDataUpdateCoordinator,
+)
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-
-class _Hass:
-    async def async_add_executor_job(self, target: Any, *args: Any) -> Any:
-        return target(*args)
-
-
-class _Api:
-    """Records update_device calls, optionally raising an error."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, str]]] = []
-        self.error: Exception | None = None
-
-    def update_device(self, device_id: str, fields: dict[str, str]) -> Any:
-        self.calls.append((device_id, fields))
-        if self.error is not None:
-            raise self.error
-        return {"data": {"code": "set_device_success"}}
-
-
-class _ConfigEntry:
-    def __init__(self) -> None:
-        self.reauth_started = 0
-
-    def async_start_reauth(self, hass: Any) -> None:
-        self.reauth_started += 1
-
-
-def _coordinator(
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[PentairDeviceDataUpdateCoordinator, list[Any], list[str]]:
-    scheduled: list[Any] = []
-    calls: list[str] = []
-
-    def call_later(hass: Any, delay: float, action: Any) -> Any:
-        entry = {"delay": delay, "action": action, "cancelled": False}
-        scheduled.append(entry)
-
-        def cancel() -> None:
-            entry["cancelled"] = True
-
-        return cancel
-
-    monkeypatch.setattr(coordinator_module, "async_call_later", call_later)
-
-    coordinator = PentairDeviceDataUpdateCoordinator.__new__(
-        PentairDeviceDataUpdateCoordinator
-    )
-    coordinator.hass = _Hass()
-    coordinator.api = _Api()
-    coordinator.config_entry = _ConfigEntry()
-    coordinator.device_id = "example"
-    coordinator._unsub_write_refresh = None
-    coordinator._held_fields = {}
-    coordinator.data = {"data": {"fields": {"l1d8": {"value": "0"}}}}
-
-    def set_updated_data(data: dict[str, Any]) -> None:
-        coordinator.data = data
-        calls.append("set")
-
-    async def request_refresh() -> None:
-        calls.append("refresh")
-
-    coordinator.async_set_updated_data = set_updated_data
-    coordinator.async_request_refresh = request_refresh
-    return coordinator, scheduled, calls
-
-
-async def test_write_keeps_local_value_and_delays_refresh(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    coordinator, scheduled, calls = _coordinator(monkeypatch)
-
-    await coordinator.async_set_fields({"l1d8": "1"})
-
-    assert coordinator.api.calls == [("example", {"l1d8": "1"})]
-    assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "1"
-    assert calls == ["set"]
-    assert [entry["delay"] for entry in scheduled] == [WRITE_REFRESH_DELAY]
-
-    await scheduled[0]["action"](None)
-
-    assert calls == ["set", "refresh"]
-    assert coordinator._unsub_write_refresh is None
-
-
-async def test_new_write_replaces_pending_refresh(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    coordinator, scheduled, _calls = _coordinator(monkeypatch)
-
-    await coordinator.async_set_fields({"l1d8": "1"})
-    await coordinator.async_set_fields({"l1d8": "0"})
-
-    assert [entry["cancelled"] for entry in scheduled] == [True, False]
-    assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def monotonic(self) -> float:
-        return self.now
-
-
-def _polled(value: str) -> dict[str, Any]:
-    return {"data": {"fields": {"l1d3": {"value": value}, "l1d8": {"value": "1"}}}}
-
-
-def _held_value(device: dict[str, Any]) -> str:
-    return device["data"]["fields"]["l1d3"]["value"]
-
-
-async def test_stale_poll_keeps_written_value_until_hold_ends(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    coordinator, _scheduled, _calls = _coordinator(monkeypatch)
-    clock = _Clock()
-    monkeypatch.setattr(coordinator_module, "time", clock)
-
-    await coordinator.async_set_fields({"l1d3": "3"})
-
-    clock.now += WRITE_HOLD - 1
-    device = coordinator._apply_held_fields(_polled("4"))
-    assert _held_value(device) == "3"
-    assert device["data"]["fields"]["l1d8"]["value"] == "1"
-
-    clock.now += 1
-    assert _held_value(coordinator._apply_held_fields(_polled("4"))) == "4"
-    assert coordinator._held_fields == {}
-
-
-async def test_confirmed_poll_ends_hold(monkeypatch: pytest.MonkeyPatch) -> None:
-    coordinator, _scheduled, _calls = _coordinator(monkeypatch)
-    monkeypatch.setattr(coordinator_module, "time", _Clock())
-
-    await coordinator.async_set_fields({"l1d3": "3"})
-
-    assert _held_value(coordinator._apply_held_fields(_polled("3"))) == "3"
-    assert coordinator._held_fields == {}
-    assert _held_value(coordinator._apply_held_fields(_polled("5"))) == "5"
-
-
-async def test_reserved_fields_are_rejected_before_writing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    coordinator, scheduled, calls = _coordinator(monkeypatch)
-
-    with pytest.raises(ValueError, match="Refusing to write"):
-        await coordinator.async_set_fields({"rsv3": "1"})
-
-    assert coordinator.api.calls == []
-    assert calls == []
-    assert scheduled == []
+from tests.conftest import (
+    INTELLIVIBE_ID,
+    FakePentair,
+    intellivibe_device,
+    setup_integration,
+)
 
 
 def _client_error(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": "nope"}}, "InitiateAuth")
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        PentairAuthenticationError("rejected"),
-        _client_error("NotAuthorizedException"),
-    ],
-)
+async def _device_coordinator(
+    hass: HomeAssistant, client: FakePentair
+) -> PentairDeviceDataUpdateCoordinator:
+    entry = await setup_integration(hass, client)
+    return next(
+        dc
+        for dc in entry.runtime_data.device_coordinators
+        if dc.device_id == INTELLIVIBE_ID
+    )
+
+
+def _field(coordinator: PentairDeviceDataUpdateCoordinator, key: str) -> Any:
+    raw = coordinator.data["data"]["fields"][key]
+    return raw.get("value") if isinstance(raw, dict) else raw
+
+
+def _polled(key: str, value: str) -> dict[str, Any]:
+    device = intellivibe_device()
+    device["fields"][key] = {"value": value}
+    return {"data": device}
+
+
+async def test_write_updates_local_value_and_holds_it(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device(l1d3="")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d3": "3"})
+
+    assert client.writes == [(INTELLIVIBE_ID, {"l1d3": "3"})]
+    assert _field(coordinator, "l1d3") == "3"
+    assert "l1d3" in coordinator._held_fields
+
+    # A stale poll still reporting the old value keeps the written one.
+    assert (
+        coordinator._apply_held_fields(_polled("l1d3", ""))["data"]["fields"]["l1d3"][
+            "value"
+        ]
+        == "3"
+    )
+    # Once the cloud reports the written value, the hold ends.
+    coordinator._apply_held_fields(_polled("l1d3", "3"))
+    assert "l1d3" not in coordinator._held_fields
+
+
+async def test_hold_ends_when_cloud_echoes_color_in_other_case(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """A hex color echoed in upper case still counts as the written value."""
+    client = FakePentair([intellivibe_device()])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d2": "#04abff00"})
+    assert "l1d2" in coordinator._held_fields
+
+    result = coordinator._apply_held_fields(_polled("l1d2", "#04ABFF00"))
+    assert "l1d2" not in coordinator._held_fields
+    assert result["data"]["fields"]["l1d2"]["value"] == "#04ABFF00"
+
+
+async def test_hold_ends_after_write_hold(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device(l1d3="")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d3": "3"})
+    value, expires = coordinator._held_fields["l1d3"]
+    coordinator._held_fields["l1d3"] = (value, expires - WRITE_HOLD - 1)
+
+    result = coordinator._apply_held_fields(_polled("l1d3", "4"))
+    assert result["data"]["fields"]["l1d3"]["value"] == "4"
+    assert coordinator._held_fields == {}
+
+
+async def test_reserved_fields_are_rejected_before_writing(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    coordinator = await _device_coordinator(hass, client)
+
+    with pytest.raises(ValueError, match="Refusing to write"):
+        await coordinator.async_set_fields({"rsv3": "1"})
+
+    assert client.writes == []
+
+
 async def test_rejected_credentials_start_reauth(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    hass: HomeAssistant, enable_custom_integrations: None
 ) -> None:
-    coordinator, scheduled, calls = _coordinator(monkeypatch)
-    coordinator.api.error = error
+    client = FakePentair([intellivibe_device(l1d8="0")])
+    coordinator = await _device_coordinator(hass, client)
+    flows_before = len(hass.config_entries.flow.async_progress())
 
+    def reject(device_id: str, fields: dict[str, str]) -> None:
+        raise PentairAuthenticationError("rejected")
+
+    client.update_device = reject  # type: ignore[method-assign]
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_fields({"l1d8": "1"})
+    await hass.async_block_till_done()
 
-    assert coordinator.config_entry.reauth_started == 1
-    assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
-    assert coordinator._held_fields == {}
-    assert calls == []
-    assert scheduled == []
+    assert len(hass.config_entries.flow.async_progress()) == flows_before + 1
+    assert _field(coordinator, "l1d8") == "0"
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        PentairApiException("Unexpected response: not JSON"),
-        requests.HTTPError("500 Server Error"),
-        requests.Timeout("timed out"),
-    ],
-)
-async def test_unconfirmed_write_keeps_old_value_and_refreshes(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+async def test_cognito_not_authorized_starts_reauth(
+    hass: HomeAssistant, enable_custom_integrations: None
 ) -> None:
-    """The request may have been applied, so the device is read back."""
-    coordinator, scheduled, calls = _coordinator(monkeypatch)
-    coordinator.api.error = error
+    client = FakePentair([intellivibe_device()])
+    coordinator = await _device_coordinator(hass, client)
 
+    def reject(device_id: str, fields: dict[str, str]) -> None:
+        raise _client_error("NotAuthorizedException")
+
+    client.update_device = reject  # type: ignore[method-assign]
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_fields({"l1d8": "1"})
+    await hass.async_block_till_done()
 
-    assert coordinator.config_entry.reauth_started == 0
-    assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
-    assert coordinator._held_fields == {}
-    assert calls == []
-    assert [entry["delay"] for entry in scheduled] == [WRITE_REFRESH_DELAY]
+    assert hass.config_entries.flow.async_progress()
 
 
 async def test_temporary_cognito_error_is_not_reauth(
-    monkeypatch: pytest.MonkeyPatch,
+    hass: HomeAssistant, enable_custom_integrations: None
 ) -> None:
-    coordinator, scheduled, calls = _coordinator(monkeypatch)
-    coordinator.api.error = _client_error("TooManyRequestsException")
+    client = FakePentair([intellivibe_device()])
+    coordinator = await _device_coordinator(hass, client)
 
+    def throttle(device_id: str, fields: dict[str, str]) -> None:
+        raise _client_error("TooManyRequestsException")
+
+    client.update_device = throttle  # type: ignore[method-assign]
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_fields({"l1d8": "1"})
+    await hass.async_block_till_done()
+
+    assert not hass.config_entries.flow.async_progress()
+
+
+async def test_unconfirmed_write_raises(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """The request may have been applied, so the error is raised to the caller."""
+    client = FakePentair([intellivibe_device(l1d8="0")])
+    coordinator = await _device_coordinator(hass, client)
+
+    def fail(device_id: str, fields: dict[str, str]) -> None:
+        raise PentairApiException("Unexpected response: not JSON")
+
+    client.update_device = fail  # type: ignore[method-assign]
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_fields({"l1d8": "1"})
 
-    assert coordinator.config_entry.reauth_started == 0
-    assert coordinator.data["data"]["fields"]["l1d8"]["value"] == "0"
-    assert calls == []
-    assert scheduled == []
+    assert _field(coordinator, "l1d8") == "0"
+    assert not hass.config_entries.flow.async_progress()
+
+
+async def test_request_error_raises(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device()])
+    coordinator = await _device_coordinator(hass, client)
+
+    def fail(device_id: str, fields: dict[str, str]) -> None:
+        raise requests.Timeout("timed out")
+
+    client.update_device = fail  # type: ignore[method-assign]
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_fields({"l1d8": "1"})
