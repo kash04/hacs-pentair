@@ -182,7 +182,11 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
                 ) from err
             if isinstance(err, (PentairApiException, requests.RequestException)):
                 # The request may have been applied, so read the device back
-                # rather than leave the entity showing either value
+                # rather than leave the entity showing either value. Drop
+                # earlier holds on these fields so the read-back shows the
+                # cloud's value.
+                for key in payload:
+                    self._held_fields.pop(key, None)
                 self._schedule_write_refresh()
             raise HomeAssistantError(f"Unable to update Pentair device: {err}") from err
 
@@ -194,18 +198,26 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
         self._schedule_write_refresh()
 
     @callback
-    def _schedule_write_refresh(self) -> None:
+    def _schedule_write_refresh(self, delay: float = WRITE_REFRESH_DELAY) -> None:
         """Refresh once the cloud has had time to apply the latest write."""
         if self._unsub_write_refresh:
             self._unsub_write_refresh()
         self._unsub_write_refresh = async_call_later(
-            self.hass, WRITE_REFRESH_DELAY, self._async_write_refresh
+            self.hass, delay, self._async_write_refresh
         )
 
     async def _async_write_refresh(self, _now: Any) -> None:
-        """Run the delayed refresh scheduled after a write."""
+        """Run the delayed refresh scheduled after a write.
+
+        If the cloud still hasn't returned a written value, refresh again once
+        its hold ends, so the entity shows the cloud's value then rather than
+        at the next regular poll.
+        """
         self._unsub_write_refresh = None
         await self.async_request_refresh()
+        if self._held_fields and self._unsub_write_refresh is None:
+            expires = min(expires for _, expires in self._held_fields.values())
+            self._schedule_write_refresh(max(expires - time.monotonic(), 0) + 1)
 
     def _apply_held_fields(self, device: dict[str, Any]) -> dict[str, Any]:
         """Keep recent writes until the cloud returns them or the hold ends."""

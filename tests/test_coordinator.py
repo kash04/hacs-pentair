@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -15,6 +16,12 @@ from custom_components.pentair_cloud.coordinator import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+
+try:
+    from pytest_homeassistant.common import async_fire_time_changed
+except ImportError:
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from tests.conftest import (
     INTELLIVIBE_ID,
@@ -243,3 +250,49 @@ async def test_hold_ends_when_number_is_echoed_with_decimal(
 
     coordinator._apply_held_fields(_polled("l1d4", "50.0"))
     assert "l1d4" not in coordinator._held_fields
+
+
+async def test_display_is_reconciled_when_hold_ends(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """A write the cloud never returns shows the cloud's value once the hold ends."""
+    client = FakePentair([intellivibe_device(l1d3="")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d3": "3"})
+    # The read-back still gets the old value, so the written one is kept
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+    assert _field(coordinator, "l1d3") == "3"
+    assert coordinator._unsub_write_refresh is not None
+
+    value, expires = coordinator._held_fields["l1d3"]
+    coordinator._held_fields["l1d3"] = (value, expires - WRITE_HOLD - 1)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=WRITE_HOLD + 2))
+    await hass.async_block_till_done()
+
+    assert _field(coordinator, "l1d3") == ""
+    assert coordinator._held_fields == {}
+    assert coordinator._unsub_write_refresh is None
+
+
+async def test_failed_write_drops_earlier_hold(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """The read-back after an ambiguous failure shows the cloud's value."""
+    client = FakePentair([intellivibe_device(l1d8="0")])
+    coordinator = await _device_coordinator(hass, client)
+    await coordinator.async_set_fields({"l1d8": "1"})
+    assert "l1d8" in coordinator._held_fields
+
+    def fail(device_id: str, fields: dict[str, str]) -> None:
+        raise requests.Timeout("timed out")
+
+    client.update_device = fail  # type: ignore[method-assign]
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_fields({"l1d8": "0"})
+
+    assert "l1d8" not in coordinator._held_fields
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+    assert _field(coordinator, "l1d8") == "0"
