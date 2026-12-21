@@ -144,6 +144,7 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
         self.device_id = device_id
         self._unsub_write_refresh: CALLBACK_TYPE | None = None
         self._held_fields: dict[str, tuple[str, float]] = {}
+        self._shut_down = False
 
         super().__init__(
             hass,
@@ -200,6 +201,8 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
     @callback
     def _schedule_write_refresh(self, delay: float = WRITE_REFRESH_DELAY) -> None:
         """Refresh once the cloud has had time to apply the latest write."""
+        if self._shut_down:
+            return
         if self._unsub_write_refresh:
             self._unsub_write_refresh()
         self._unsub_write_refresh = async_call_later(
@@ -215,9 +218,15 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
         """
         self._unsub_write_refresh = None
         await self.async_request_refresh()
+        # A failed read leaves expired holds in place, so they are dropped
+        # here too. Otherwise this would keep rescheduling itself.
+        now = time.monotonic()
+        for key, (_, expires) in list(self._held_fields.items()):
+            if expires <= now:
+                del self._held_fields[key]
         if self._held_fields and self._unsub_write_refresh is None:
             expires = min(expires for _, expires in self._held_fields.values())
-            self._schedule_write_refresh(max(expires - time.monotonic(), 0) + 1)
+            self._schedule_write_refresh(expires - now + 1)
 
     def _apply_held_fields(self, device: dict[str, Any]) -> dict[str, Any]:
         """Keep recent writes until the cloud returns them or the hold ends."""
@@ -238,6 +247,8 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def async_shutdown(self) -> None:
         """Cancel a pending write refresh before shutting down."""
+        # A write refresh already running must not schedule another
+        self._shut_down = True
         if self._unsub_write_refresh:
             self._unsub_write_refresh()
             self._unsub_write_refresh = None

@@ -296,3 +296,37 @@ async def test_failed_write_drops_earlier_hold(
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
     await hass.async_block_till_done()
     assert _field(coordinator, "l1d8") == "0"
+
+
+async def test_failing_reads_do_not_keep_refreshing(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """An expired hold is dropped even when the read-back fails."""
+    client = FakePentair([intellivibe_device(l1d3="")])
+    coordinator = await _device_coordinator(hass, client)
+    await coordinator.async_set_fields({"l1d3": "3"})
+
+    def fail(device_id: str) -> None:
+        raise requests.Timeout("timed out")
+
+    client.get_device = fail  # type: ignore[method-assign]
+    value, expires = coordinator._held_fields["l1d3"]
+    coordinator._held_fields["l1d3"] = (value, expires - WRITE_HOLD - 1)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+
+    assert coordinator._held_fields == {}
+    assert coordinator._unsub_write_refresh is None
+
+
+async def test_write_refresh_does_not_rearm_after_shutdown(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device(l1d3="")])
+    coordinator = await _device_coordinator(hass, client)
+    await coordinator.async_set_fields({"l1d3": "3"})
+
+    await coordinator.async_shutdown()
+    await coordinator._async_write_refresh(None)
+
+    assert coordinator._unsub_write_refresh is None

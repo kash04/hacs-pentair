@@ -41,6 +41,10 @@ from .clw1 import (
 )
 from .entity import PentairEntity
 
+# One write at a time, so overlapping writes to a field can't finish out of
+# order and leave the older value held
+PARALLEL_UPDATES = 1
+
 _COLOR_MODES = {
     COLOR_MODE_BRIGHTNESS: ColorMode.BRIGHTNESS,
     COLOR_MODE_COLOR_TEMP: ColorMode.COLOR_TEMP,
