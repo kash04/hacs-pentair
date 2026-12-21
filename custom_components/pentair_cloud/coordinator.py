@@ -218,15 +218,18 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
         """
         self._unsub_write_refresh = None
         await self.async_request_refresh()
-        # A failed read leaves expired holds in place, so they are dropped
-        # here too. Otherwise this would keep rescheduling itself.
         now = time.monotonic()
-        for key, (_, expires) in list(self._held_fields.items()):
-            if expires <= now:
-                del self._held_fields[key]
+        if not self.last_update_success:
+            # A failed read leaves expired holds in place, so they are dropped
+            # here. Otherwise this would keep rescheduling itself. After a
+            # successful read, a hold that expired during it still gets one
+            # more read below.
+            for key, (_, expires) in list(self._held_fields.items()):
+                if expires <= now:
+                    del self._held_fields[key]
         if self._held_fields and self._unsub_write_refresh is None:
             expires = min(expires for _, expires in self._held_fields.values())
-            self._schedule_write_refresh(expires - now + 1)
+            self._schedule_write_refresh(max(expires - now, 0) + 1)
 
     def _apply_held_fields(self, device: dict[str, Any]) -> dict[str, Any]:
         """Keep recent writes until the cloud returns them or the hold ends."""
