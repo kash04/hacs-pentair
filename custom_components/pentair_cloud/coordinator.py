@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import timedelta
 import logging
+import math
 import time
 from typing import Any
 
@@ -54,11 +55,32 @@ def _log_changes(message: str, *args: Any, old: Any, new: Any) -> None:
         _LOGGER.debug(message, *args, changes or "no changes")
 
 
+def _as_number(text: str) -> float | None:
+    """Return a finite number parsed from text, or None if it isn't one."""
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _same_field_value(current: Any, value: str) -> bool:
-    """Compare a polled field with a written value, ignoring case and spacing."""
-    if current is None:
-        return False
-    return str(current).strip().casefold() == value.strip().casefold()
+    """Compare a polled field with a written value.
+
+    Case and surrounding spaces are ignored, a missing or null value counts as
+    empty, and numeric values are compared as numbers, so "50.0" matches "50".
+    """
+    polled = "" if current is None else str(current).strip().casefold()
+    written = value.strip().casefold()
+    if polled == written:
+        return True
+    polled_number = _as_number(polled)
+    written_number = _as_number(written)
+    return (
+        polled_number is not None
+        and written_number is not None
+        and polled_number == written_number
+    )
 
 
 class PentairDataUpdateCoordinator(DataUpdateCoordinator):

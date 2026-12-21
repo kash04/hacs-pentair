@@ -111,33 +111,83 @@ async def test_upgrade_removes_old_intellivibe_field_sensors(
     } | {"sensor.pump_s11"}
 
 
-async def test_sensor_unit_is_fixed_after_setup(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
-    """A missing or different unit on a later poll doesn't change the unit."""
-    device = intellivibe_device(
-        sts1={"value": "70", "unit": "Fahrenheit"},
-    )
-    client = FakePentair([device])
-    entry = await setup_integration(hass, client)
-    temperature_id = _entity_id(hass, f"{INTELLIVIBE_ID}-sts1")
-    current_id = _entity_id(hass, f"{INTELLIVIBE_ID}-scs1")
-    assert _native_unit(hass, temperature_id) == "°F"
-
-    coordinator = next(
+def _coordinator(entry: Any) -> Any:
+    return next(
         dc
         for dc in entry.runtime_data.device_coordinators
         if dc.device_id == INTELLIVIBE_ID
     )
-    later = intellivibe_device(
-        sts1={"value": "21", "unit": "Celsius"},
-        scs1={"value": "200"},
+
+
+def _native_value(hass: HomeAssistant, entity_id: str) -> Any:
+    return hass.data["sensor"].get_entity(entity_id).native_value
+
+
+async def test_fahrenheit_reading_is_converted_to_celsius(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    await setup_integration(
+        hass,
+        FakePentair([intellivibe_device(sts1={"value": "70", "unit": "Fahrenheit"})]),
     )
-    coordinator.async_set_updated_data({"data": later})
+    temperature_id = _entity_id(hass, f"{INTELLIVIBE_ID}-sts1")
+    assert _native_unit(hass, temperature_id) == "°C"
+    assert _native_value(hass, temperature_id) == 21.1
+
+
+async def test_amp_reading_is_converted_to_milliamps(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    await setup_integration(
+        hass, FakePentair([intellivibe_device(scs1={"value": "0.25", "unit": "A"})])
+    )
+    current_id = _entity_id(hass, f"{INTELLIVIBE_ID}-scs1")
+    assert _native_unit(hass, current_id) == "mA"
+    assert _native_value(hass, current_id) == 250
+
+
+async def test_later_poll_with_another_unit_is_converted(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """The native unit stays fixed and each poll's reading is converted."""
+    entry = await setup_integration(
+        hass,
+        FakePentair([intellivibe_device(sts1={"value": "70", "unit": "Fahrenheit"})]),
+    )
+    temperature_id = _entity_id(hass, f"{INTELLIVIBE_ID}-sts1")
+    current_id = _entity_id(hass, f"{INTELLIVIBE_ID}-scs1")
+
+    _coordinator(entry).async_set_updated_data(
+        {
+            "data": intellivibe_device(
+                sts1={"value": "21", "unit": "Celsius"},
+                scs1={"value": "0.2", "unit": "amps"},
+            )
+        }
+    )
     await hass.async_block_till_done()
 
-    assert _native_unit(hass, temperature_id) == "°F"
+    assert _native_unit(hass, temperature_id) == "°C"
+    assert _native_value(hass, temperature_id) == 21
     assert _native_unit(hass, current_id) == "mA"
+    assert _native_value(hass, current_id) == 200
+
+
+async def test_reading_without_unit_metadata_uses_native_unit(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    await setup_integration(
+        hass,
+        FakePentair(
+            [intellivibe_device(sts1={"value": "21.5"}, scs1={"value": "250"})]
+        ),
+    )
+    temperature_id = _entity_id(hass, f"{INTELLIVIBE_ID}-sts1")
+    current_id = _entity_id(hass, f"{INTELLIVIBE_ID}-scs1")
+    assert _native_unit(hass, temperature_id) == "°C"
+    assert _native_value(hass, temperature_id) == 21.5
+    assert _native_unit(hass, current_id) == "mA"
+    assert _native_value(hass, current_id) == 250
 
 
 async def test_upgrade_cleanup_uses_zone_lights_when_device_is_missing(
@@ -176,3 +226,73 @@ async def test_upgrade_cleanup_uses_zone_lights_when_device_is_missing(
     assert f"{INTELLIVIBE_ID}-l1d8" not in remaining
     assert f"{INTELLIVIBE_ID}-scs1" in remaining
     assert set(purged) == {"sensor.old_rsv11", "sensor.old_l1d8"}
+
+
+async def test_history_is_purged_before_registry_entries_are_removed(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    purged: list[str] = []
+    present_during_purge: list[bool] = []
+    registry = er.async_get(hass)
+
+    async def purge(call: Any) -> None:
+        for entity_id in call.data["entity_id"]:
+            purged.append(entity_id)
+            present_during_purge.append(registry.async_get(entity_id) is not None)
+
+    hass.services.async_register("recorder", "purge_entities", purge)
+    entry = await setup_integration(
+        hass,
+        FakePentair([intellivibe_device(), pump_device()]),
+        {
+            "domain": "sensor",
+            "unique_id": f"{INTELLIVIBE_ID}-rsv11",
+            "object_id": "old_rsv11",
+        },
+        {"domain": "sensor", "unique_id": f"{PUMP_ID}-s11", "object_id": "pump_s11"},
+    )
+    await hass.async_block_till_done()
+
+    assert set(purged) == {"sensor.old_rsv11", "sensor.pump_s11"}
+    assert all(present_during_purge)
+    remaining = _unique_ids(hass, entry.entry_id)
+    assert f"{INTELLIVIBE_ID}-rsv11" not in remaining
+    assert f"{PUMP_ID}-s11" not in remaining
+
+
+async def test_registry_entries_are_kept_when_recorder_is_missing(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    entry = await setup_integration(
+        hass,
+        FakePentair([intellivibe_device()]),
+        {
+            "domain": "sensor",
+            "unique_id": f"{INTELLIVIBE_ID}-rsv11",
+            "object_id": "old_rsv11",
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert f"{INTELLIVIBE_ID}-rsv11" in _unique_ids(hass, entry.entry_id)
+
+
+async def test_registry_entries_are_kept_when_purge_fails(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    async def purge(call: Any) -> None:
+        raise RuntimeError("purge failed")
+
+    hass.services.async_register("recorder", "purge_entities", purge)
+    entry = await setup_integration(
+        hass,
+        FakePentair([intellivibe_device()]),
+        {
+            "domain": "sensor",
+            "unique_id": f"{INTELLIVIBE_ID}-rsv12",
+            "object_id": "old_rsv12",
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert f"{INTELLIVIBE_ID}-rsv12" in _unique_ids(hass, entry.entry_id)

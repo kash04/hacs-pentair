@@ -32,8 +32,7 @@ from .clw1 import (
     DEVICE_TYPE as INTELLIVIBE,
     TEMPERATURE_FIELD,
     ZONES,
-    reported_unit,
-    sensor_number,
+    sensor_reading,
 )
 from .const import DOMAIN, SECRET_FIELDS
 from .entity import PentairEntity
@@ -142,7 +141,7 @@ def _intellivibe_sensors() -> tuple[PentairSensorEntityDescription, ...]:
             state_class=SensorStateClass.MEASUREMENT,
             translation_key="current_draw",
             entity_category=EntityCategory.DIAGNOSTIC,
-            value_fn=lambda data: sensor_number(data, CURRENT_FIELD),
+            value_fn=lambda data: sensor_reading(data, CURRENT_FIELD),
         ),
         PentairSensorEntityDescription(
             key=TEMPERATURE_FIELD,
@@ -150,14 +149,17 @@ def _intellivibe_sensors() -> tuple[PentairSensorEntityDescription, ...]:
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             state_class=SensorStateClass.MEASUREMENT,
             translation_key="controller_temperature",
-            value_fn=lambda data: sensor_number(data, TEMPERATURE_FIELD),
+            value_fn=lambda data: sensor_reading(data, TEMPERATURE_FIELD),
         ),
     )
 
 
-# Sensors an IntelliVibe still has: the last report and the two CLW1 sensors,
-# whose keys are the same fields earlier versions exposed as generic sensors.
-_INTELLIVIBE_KEPT_SENSORS = {"last_report", CURRENT_FIELD, TEMPERATURE_FIELD}
+# Sensors an IntelliVibe still has: the last report and the CLW1 sensors, whose
+# keys are the same fields earlier versions exposed as generic sensors.
+_INTELLIVIBE_KEPT_SENSORS = {
+    "last_report",
+    *(description.key for description in _intellivibe_sensors()),
+}
 
 
 def _intellivibe_device_ids(
@@ -222,58 +224,46 @@ async def _async_remove_secret_entities(
         )
         if _is_removed_sensor(entry, intellivibe_ids)
     ]
-    for entity_id in removed:
-        entity_registry.async_remove(entity_id)
-
     if not removed:
         return
-    if hass.services.has_service(RECORDER_DOMAIN, "purge_entities"):
-        _LOGGER.info("Purging recorded history of removed sensors: %s", removed)
-        try:
-            # Blocking only waits for the recorder to queue the purge
-            await hass.services.async_call(
-                RECORDER_DOMAIN,
-                "purge_entities",
-                {ATTR_ENTITY_ID: removed},
-                blocking=True,
-            )
-        except Exception:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "Couldn't purge the recorded history of removed sensors that "
-                "exposed a security key or password. Purge them with the "
-                "recorder.purge_entities action: %s",
-                ", ".join(removed),
-                exc_info=True,
-            )
-    else:
-        # The registry entries are gone, so a later setup can't retry this
+
+    # Purge the history first. The registry entries are only removed once the
+    # purge is queued, so if the recorder isn't loaded or the purge fails, the
+    # entries stay and the next setup tries again.
+    if not hass.services.has_service(RECORDER_DOMAIN, "purge_entities"):
         _LOGGER.warning(
-            "Removed sensors that exposed a security key or password, but the "
-            "recorder isn't available to purge their history. If they were "
-            "recorded, purge them with the recorder.purge_entities action: %s",
+            "Keeping unused sensors from earlier versions, such as secret "
+            "fields or old IntelliVibe field sensors, because the recorder "
+            "isn't available to purge their history. Setup will try again: %s",
             ", ".join(removed),
         )
+        return
+    _LOGGER.info("Purging recorded history of unused sensors: %s", removed)
+    try:
+        # Blocking only waits for the recorder to queue the purge
+        await hass.services.async_call(
+            RECORDER_DOMAIN,
+            "purge_entities",
+            {ATTR_ENTITY_ID: removed},
+            blocking=True,
+        )
+    except Exception:  # pylint: disable=broad-except
+        _LOGGER.warning(
+            "Couldn't purge the recorded history of unused sensors from "
+            "earlier versions, such as secret fields or old IntelliVibe field "
+            "sensors, so they are kept and setup will try again: %s",
+            ", ".join(removed),
+            exc_info=True,
+        )
+        return
+    for entity_id in removed:
+        entity_registry.async_remove(entity_id)
 
 
 class PentairSensorEntity(PentairEntity, SensorEntity):
     """Pentair sensor entity."""
 
     entity_description: PentairSensorEntityDescription
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Initialize the sensor, fixing the unit of the IntelliVibe sensors."""
-        super().__init__(*args, **kwargs)
-        key = self.entity_description.key
-        default = self.entity_description.native_unit_of_measurement
-        if key in (CURRENT_FIELD, TEMPERATURE_FIELD) and isinstance(default, str):
-            # Work the unit out once, so a unit that is missing or different on
-            # a later poll doesn't change it and upset long-term statistics.
-            device = self.get_device()
-            self._attr_native_unit_of_measurement = (
-                reported_unit(device, key, default)
-                if isinstance(device, dict)
-                else default
-            )
 
     @property
     def native_value(self) -> str | int | datetime | None:

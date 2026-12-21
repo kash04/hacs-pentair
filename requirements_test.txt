@@ -1,0 +1,6 @@
+-r requirements.txt
+
+# Test dependencies. The compatibility workflow in CI installs the Home
+# Assistant test plugin that matches each version it tests.
+pytest
+pytest-homeassistant-custom-component

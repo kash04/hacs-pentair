@@ -199,3 +199,47 @@ async def test_request_error_raises(
     client.update_device = fail  # type: ignore[method-assign]
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_fields({"l1d8": "1"})
+
+
+async def test_hold_ends_when_cleared_field_is_dropped(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """A field written as empty that the cloud returns as null counts as caught up."""
+    client = FakePentair([intellivibe_device(l1d3="3")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d3": ""})
+    assert "l1d3" in coordinator._held_fields
+
+    polled = _polled("l1d3", "")
+    polled["data"]["fields"]["l1d3"] = {"value": None}
+    coordinator._apply_held_fields(polled)
+    assert "l1d3" not in coordinator._held_fields
+
+
+async def test_hold_ends_when_cleared_field_is_missing(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device(l1d2="#0428ff00")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d2": ""})
+    assert "l1d2" in coordinator._held_fields
+
+    polled = _polled("l1d2", "")
+    del polled["data"]["fields"]["l1d2"]
+    coordinator._apply_held_fields(polled)
+    assert "l1d2" not in coordinator._held_fields
+
+
+async def test_hold_ends_when_number_is_echoed_with_decimal(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    client = FakePentair([intellivibe_device(l1d4="100")])
+    coordinator = await _device_coordinator(hass, client)
+
+    await coordinator.async_set_fields({"l1d4": "50"})
+    assert "l1d4" in coordinator._held_fields
+
+    coordinator._apply_held_fields(_polled("l1d4", "50.0"))
+    assert "l1d4" not in coordinator._held_fields

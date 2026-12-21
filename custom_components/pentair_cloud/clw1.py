@@ -114,6 +114,26 @@ def reported_unit(data: Mapping[str, Any], key: str, default: str) -> str:
     return table.get(normalized, default)
 
 
+def sensor_reading(data: Mapping[str, Any], key: str) -> int | float | None:
+    """Return a sensor reading in its fixed native unit (°C or mA).
+
+    The reading is converted from the unit that poll reports. A missing unit,
+    or one that isn't recognized, is taken as the native unit.
+    """
+    number = sensor_number(data, key)
+    if number is None:
+        return None
+    if key == TEMPERATURE_FIELD:
+        if reported_unit(data, key, "°C") == "°F":
+            celsius = (number - 32) * 5 / 9
+            return round(celsius, 1)
+        return number
+    if key == CURRENT_FIELD and reported_unit(data, key, "mA") == "A":
+        milliamps = number * 1000
+        return int(milliamps) if float(milliamps).is_integer() else milliamps
+    return number
+
+
 def sensor_number(data: Mapping[str, Any], key: str) -> int | float | None:
     """Parse a numeric sensor field. Missing and blank values are unknown."""
     raw = field_value(data, key)
