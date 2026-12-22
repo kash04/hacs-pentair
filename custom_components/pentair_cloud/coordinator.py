@@ -219,11 +219,11 @@ class PentairDeviceDataUpdateCoordinator(DataUpdateCoordinator):
         self._unsub_write_refresh = None
         await self.async_request_refresh()
         now = time.monotonic()
-        if not self.last_update_success:
-            # A failed read leaves expired holds in place, so they are dropped
-            # here. Otherwise this would keep rescheduling itself. After a
-            # successful read, a hold that expired during it still gets one
-            # more read below.
+        if not self.last_update_success or self.get_device_data() is None:
+            # A failed or empty read leaves expired holds in place, so they are
+            # dropped here. Otherwise this would keep rescheduling itself.
+            # After a read with data, a hold that expired during it still gets
+            # one more read below.
             for key, (_, expires) in list(self._held_fields.items()):
                 if expires <= now:
                     del self._held_fields[key]
